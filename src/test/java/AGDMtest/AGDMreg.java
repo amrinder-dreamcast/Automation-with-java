@@ -9,6 +9,7 @@ import org.openqa.selenium.JavascriptExecutor;
 import org.openqa.selenium.WebDriver;
 import org.openqa.selenium.WebElement;
 import org.openqa.selenium.chrome.ChromeDriver;
+import org.openqa.selenium.chrome.ChromeOptions;
 import org.openqa.selenium.support.ui.ExpectedConditions;
 import org.openqa.selenium.support.ui.Select;
 import org.openqa.selenium.support.ui.WebDriverWait;
@@ -55,7 +56,10 @@ public class AGDMreg {
 		System.out.println("Country: UAE");
 		System.out.println("----------------------------------------------");
 
-		WebDriver driver = new ChromeDriver();
+		ChromeOptions options = new ChromeOptions();
+		options.addArguments("--start-maximized");
+		options.addArguments("--remote-allow-origins=*");
+		WebDriver driver = new ChromeDriver(options);
 		WebDriverWait wait = new WebDriverWait(driver, Duration.ofSeconds(25));
 		JavascriptExecutor js = (JavascriptExecutor) driver;
 		
@@ -203,54 +207,97 @@ public class AGDMreg {
 					// Wait for page to reload/update
 					Thread.sleep(6000);
 					
-					// Scroll down to the pagination links
-					System.out.println("Locating pagination links at the bottom...");
-					java.util.List<WebElement> paginationLinks = driver.findElements(By.xpath("//ul[contains(@class, 'pagination')]//a | //div[contains(@class, 'pagination')]//a"));
+					WebElement targetRow = null;
 					
-					WebElement lastPageLink = null;
-					int maxPage = -1;
-					for (WebElement link : paginationLinks) {
-						String text = link.getText().trim();
-						try {
-							int pageNum = Integer.parseInt(text);
-							if (pageNum > maxPage) {
-								maxPage = pageNum;
-								lastPageLink = link;
+					// Try locating user directly via Search Filter first (reliable and fast)
+					System.out.println("Locating newly added attendee using search filter...");
+					try {
+						WebElement filterSelect = wait.until(ExpectedConditions.presenceOfElementLocated(By.xpath("//select[contains(@name, 'search_field[]')]")));
+						Select selectFilter = new Select(filterSelect);
+						for (WebElement opt : selectFilter.getOptions()) {
+							String text = opt.getText().trim();
+							String val = opt.getAttribute("value").trim();
+							if (text.toLowerCase().contains("first name") || val.toLowerCase().contains("first_name")) {
+								selectFilter.selectByValue(val);
+								break;
 							}
-						} catch (NumberFormatException e) {
-							// not a pure page number link
 						}
-					}
-					
-					if (lastPageLink == null && !paginationLinks.isEmpty()) {
-						lastPageLink = paginationLinks.get(paginationLinks.size() - 1);
-					}
-					
-					if (lastPageLink != null) {
-						System.out.println("Clicking last page link (Text: '" + lastPageLink.getText() + "')...");
-						js.executeScript("arguments[0].scrollIntoView({block:'center'});", lastPageLink);
 						Thread.sleep(1000);
+						WebElement searchInput = wait.until(ExpectedConditions.visibilityOfElementLocated(By.xpath("//input[@name='input_value[]']")));
+						searchInput.clear();
+						searchInput.sendKeys(firstName);
+						Thread.sleep(500);
+						WebElement searchBtn = driver.findElement(By.xpath("//button[contains(text(), 'Search') or contains(., 'Search')]"));
 						try {
-							lastPageLink.click();
+							searchBtn.click();
 						} catch (Exception e) {
-							js.executeScript("arguments[0].click();", lastPageLink);
+							js.executeScript("arguments[0].click();", searchBtn);
 						}
-						
-						// Wait for pagination to load
 						Thread.sleep(5000);
-						System.out.println("URL after pagination: " + driver.getCurrentUrl());
 						
-						// Search for the row containing the user we just added
-						java.util.List<WebElement> rows = driver.findElements(By.tagName("tr"));
-						WebElement targetRow = null;
-						for (WebElement row : rows) {
+						java.util.List<WebElement> sRows = driver.findElements(By.tagName("tr"));
+						for (WebElement row : sRows) {
 							String text = row.getText();
 							if (text.toLowerCase().contains(firstName.toLowerCase()) || text.toLowerCase().contains(email.toLowerCase())) {
-								System.out.println("Found match row: " + text);
+								System.out.println("Found match row via search filter: " + text);
 								targetRow = row;
 								break;
 							}
 						}
+					} catch (Exception filterEx) {
+						System.out.println("Search filter attempt: " + filterEx.getMessage());
+					}
+					
+					// Fallback to pagination if search filter did not find targetRow
+					if (targetRow == null) {
+						System.out.println("Locating pagination links at the bottom...");
+						js.executeScript("window.scrollTo(0, document.body.scrollHeight);");
+						Thread.sleep(1500);
+						java.util.List<WebElement> paginationLinks = driver.findElements(By.xpath("//ul[contains(@class, 'pagination')]//a | //div[contains(@class, 'pagination')]//a | //a[contains(@href, 'page=')] | //li[contains(@class, 'page-item')]//a"));
+						
+						WebElement lastPageLink = null;
+						int maxPage = -1;
+						for (WebElement link : paginationLinks) {
+							String text = link.getText().trim();
+							try {
+								int pageNum = Integer.parseInt(text);
+								if (pageNum > maxPage) {
+									maxPage = pageNum;
+									lastPageLink = link;
+								}
+							} catch (NumberFormatException e) {
+								// not a pure page number link
+							}
+						}
+						
+						if (lastPageLink == null && !paginationLinks.isEmpty()) {
+							lastPageLink = paginationLinks.get(paginationLinks.size() - 1);
+						}
+						
+						if (lastPageLink != null) {
+							System.out.println("Clicking last page link (Text: '" + lastPageLink.getText() + "')...");
+							js.executeScript("arguments[0].scrollIntoView({block:'center'});", lastPageLink);
+							Thread.sleep(1000);
+							try {
+								lastPageLink.click();
+							} catch (Exception e) {
+								js.executeScript("arguments[0].click();", lastPageLink);
+							}
+							
+							Thread.sleep(5000);
+							System.out.println("URL after pagination: " + driver.getCurrentUrl());
+							
+							java.util.List<WebElement> rows = driver.findElements(By.tagName("tr"));
+							for (WebElement row : rows) {
+								String text = row.getText();
+								if (text.toLowerCase().contains(firstName.toLowerCase()) || text.toLowerCase().contains(email.toLowerCase())) {
+									System.out.println("Found match row on page: " + text);
+									targetRow = row;
+									break;
+								}
+							}
+						}
+					}
 						
 						if (targetRow != null) {
 							// Click the three dots button in this row
@@ -504,11 +551,8 @@ public class AGDMreg {
 								System.out.println("ERROR: Could not find three-dots button in the row.");
 							}
 						} else {
-							System.out.println("ERROR: Could not find the newly added user row on the last page.");
+							System.out.println("ERROR: Could not find the newly added user row via search filter or pagination.");
 						}
-					} else {
-						System.out.println("ERROR: Could not find pagination links.");
-					}
 				} else {
 					System.out.println("ERROR: Could not find submit button inside the sidebar form.");
 				}
@@ -519,6 +563,10 @@ public class AGDMreg {
 		} catch (Exception e) {
 			e.printStackTrace();
 		} finally {
+			try {
+				System.out.println("Holding browser open for 10 seconds so you can see the result...");
+				Thread.sleep(10000);
+			} catch (Exception ignored) {}
 			driver.quit();
 		}
 	}
