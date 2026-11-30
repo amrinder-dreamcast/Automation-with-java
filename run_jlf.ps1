@@ -133,6 +133,11 @@ if ($compileFailed) {
                       -Duration "00:05" `
                       -LogSnippet $compileOutput
     }
+    if (-not $env:JENKINS_HOME -and -not $env:BUILD_ID) {
+        Write-Host ""
+        Write-Host "Press [Enter] to exit or close this window..." -ForegroundColor Yellow
+        try { $null = Read-Host } catch {}
+    }
     exit 1
 }
 
@@ -456,3 +461,15 @@ if ($failedCount -gt 0) {
 Write-Log "Full run output logged to: $logFile" "DarkGray"
 Write-Log "Execution finished at: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')" "Yellow"
 Write-Log "=====================================================================================" "Cyan"
+
+# Stop and keep PowerShell open so the user can review all logs and the summary report
+if (-not $env:JENKINS_HOME -and -not $env:BUILD_ID) {
+    Write-Host ""
+    Write-Host "Execution completed. PowerShell will remain open for you to review the logs." -ForegroundColor Green
+    Write-Host "Press [Enter] to exit or close this window..." -ForegroundColor Yellow
+    try {
+        $null = Read-Host
+    } catch {
+        while ($true) { Start-Sleep -Seconds 3600 }
+    }
+}
