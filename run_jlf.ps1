@@ -4,9 +4,18 @@
 
 $ErrorActionPreference = "Continue"
 
+# Detect CI environment (Jenkins) vs local interactive run (Task Scheduler / manual)
+$isJenkins = [bool]($env:JENKINS_HOME -or $env:BUILD_ID)
+
 # Directory & Log Configuration
-$projectDir = "C:\Users\Amrinder Singh\Desktop\EclipseFolder\jlf"
+# In Jenkins, stay isolated in the Jenkins workspace so we never collide with the user's desktop folder
+if ($isJenkins -and $PSScriptRoot) {
+    $projectDir = $PSScriptRoot
+} else {
+    $projectDir = "C:\Users\Amrinder Singh\Desktop\EclipseFolder\jlf"
+}
 Set-Location -Path $projectDir
+[System.Environment]::CurrentDirectory = $projectDir
 $logFile = Join-Path $projectDir "automation_run.log"
 
 # Hanging / Stuck Timeout Settings
@@ -17,6 +26,45 @@ $MaxInactivitySeconds   = 90    # 90 seconds maximum without new console output
 $emailAlertScript = Join-Path $projectDir "email_alert.ps1"
 if (Test-Path $emailAlertScript) {
     . $emailAlertScript
+}
+
+# Thread/process-safe log writer using FileShare.Read + retry to avoid "Stream was not readable" errors and lost lines
+function Write-LogFileLine {
+    param([string]$Text)
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes($Text + [System.Environment]::NewLine)
+    for ($attempt = 1; $attempt -le 10; $attempt++) {
+        $fs = $null
+        try {
+            $fs = [System.IO.File]::Open(
+                $logFile,
+                [System.IO.FileMode]::Append,
+                [System.IO.FileAccess]::Write,
+                [System.IO.FileShare]::Read
+            )
+            $fs.Write($bytes, 0, $bytes.Length)
+            $fs.Flush()
+            return
+        } catch {
+            if ($attempt -lt 10) {
+                Start-Sleep -Milliseconds (20 * $attempt)
+            }
+        } finally {
+            if ($null -ne $fs) {
+                try { $fs.Dispose() } catch {}
+            }
+        }
+    }
+}
+
+# Clean up orphaned chromedriver processes only in the current OS session (never kill another runner's browser)
+function Stop-OrphanedChromeDrivers {
+    try {
+        $mySession = (Get-Process -Id $PID -ErrorAction Stop).SessionId
+        $orphans = Get-Process chromedriver -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $mySession }
+        if ($orphans) {
+            $orphans | Stop-Process -Force -ErrorAction SilentlyContinue
+        }
+    } catch {}
 }
 
 function Write-Log {
@@ -30,9 +78,7 @@ function Write-Log {
     } else {
         Write-Host $Message -ForegroundColor $Color
     }
-    try {
-        Add-Content -Path $logFile -Value $Message -Encoding utf8
-    } catch {}
+    Write-LogFileLine -Text $Message
 }
 
 function Write-Header {
@@ -79,29 +125,37 @@ if (-not (Test-Path "$mavenHome\bin\mvn.cmd")) {
 $env:JAVA_HOME = "C:\Program Files\Java\jdk-25"
 $env:PATH = "$mavenHome\bin;" + $env:PATH
 
-# Clean up any leftover orphaned chromedriver processes before running
-$orphans = Get-Process chromedriver -ErrorAction SilentlyContinue
-if ($orphans) {
-    Write-Log "[CLEANUP] Terminating $($orphans.Count) orphaned chromedriver process(es)..." "DarkYellow"
-    $orphans | Stop-Process -Force -ErrorAction SilentlyContinue
-}
-
-# Step 1: Ensure we have the latest updated code from origin/jlf
-Write-Header "STEP 1: UPDATING REPOSITORY (GIT PULL)"
+# Clean up any leftover orphaned chromedriver processes in this session before running
 try {
-    $currentBranch = (& git rev-parse --abbrev-ref HEAD 2>$null).Trim()
-    Write-Log "Current branch: $currentBranch" "DarkCyan"
-    if ($currentBranch -eq "jlf") {
-        Write-Log "Pulling latest code from git origin/jlf..." "Cyan"
-        $pullOutput = & git pull origin jlf 2>&1
-        foreach ($pLine in $pullOutput) {
-            Write-Log "  $pLine" "DarkGray"
-        }
-    } else {
-        Write-Log "[WARN] Current branch is '$currentBranch' (expected 'jlf'). Skipping auto git-pull to avoid conflict." "Yellow"
+    $mySession = (Get-Process -Id $PID -ErrorAction Stop).SessionId
+    $orphans = Get-Process chromedriver -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $mySession }
+    if ($orphans) {
+        Write-Log "[CLEANUP] Terminating $($orphans.Count) orphaned chromedriver process(es) in session $mySession..." "DarkYellow"
+        $orphans | Stop-Process -Force -ErrorAction SilentlyContinue
     }
-} catch {
-    Write-Log "[WARN] Git pull failed: $_" "Yellow"
+} catch {}
+
+# Step 1: Ensure we have the latest updated code from origin/jlf (skip in Jenkins where SCM already checked out)
+Write-Header "STEP 1: UPDATING REPOSITORY (GIT PULL)"
+if ($isJenkins) {
+    Write-Log "Running inside Jenkins - using workspace checkout from SCM (skipping git pull)." "DarkCyan"
+} else {
+    try {
+        $branchRaw = & git rev-parse --abbrev-ref HEAD 2>$null
+        $currentBranch = if ($branchRaw) { $branchRaw.ToString().Trim() } else { "" }
+        Write-Log "Current branch: $currentBranch" "DarkCyan"
+        if ($currentBranch -eq "jlf") {
+            Write-Log "Pulling latest code from git origin/jlf..." "Cyan"
+            $pullOutput = & git pull origin jlf 2>&1
+            foreach ($pLine in $pullOutput) {
+                Write-Log "  $pLine" "DarkGray"
+            }
+        } else {
+            Write-Log "[WARN] Current branch is '$currentBranch' (expected 'jlf'). Skipping auto git-pull to avoid conflict." "Yellow"
+        }
+    } catch {
+        Write-Log "[WARN] Git pull failed: $_" "Yellow"
+    }
 }
 
 # Step 2: Compile test classes
@@ -175,6 +229,7 @@ function Invoke-JlfClass {
 
     $pinfo = New-Object System.Diagnostics.ProcessStartInfo
     $pinfo.FileName = "cmd.exe"
+    $pinfo.WorkingDirectory = $projectDir
     $pinfo.Arguments = "/c mvn exec:java -Dexec.classpathScope=test -Dexec.mainClass=$ClassName > `"$tempOutFile`" 2>&1"
     $pinfo.UseShellExecute = $false
     $pinfo.CreateNoWindow = $true
@@ -204,9 +259,9 @@ function Invoke-JlfClass {
                 Write-Host "  Terminating stuck process tree (PID $($proc.Id)) and orphaned browsers..." -ForegroundColor Yellow
                 Write-Host "  *******************************************************************************`n" -ForegroundColor Red
 
-                # Kill the stuck process tree and any lingering chromedrivers
+                # Kill the stuck process tree and any lingering chromedrivers in this session
                 & taskkill /PID $proc.Id /T /F 2>&1 | Out-Null
-                Get-Process chromedriver -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+                Stop-OrphanedChromeDrivers
                 
                 $failureMessage = "Script was STUCK: $stuckReason. Last recorded step: '$lastStep'."
                 break
@@ -226,8 +281,8 @@ function Invoke-JlfClass {
                                 $recentLines.Add($line)
                                 if ($recentLines.Count -gt 30) { $recentLines.RemoveAt(0) }
 
-                                # Log to automation log file
-                                try { Add-Content -Path $logFile -Value $line -Encoding utf8 } catch {}
+                                # Log to automation log file safely (no non-terminating Add-Content lock errors)
+                                Write-LogFileLine -Text $line
 
                                 # Ignore harmless WebSocket shutdown / CDP disconnection notices
                                 if ($line -match 'connection closed locally' -or $line -match 'Unable to find CDP') {
@@ -304,7 +359,7 @@ function Invoke-JlfClass {
                         if ($line) {
                             $recentLines.Add($line)
                             if ($recentLines.Count -gt 30) { $recentLines.RemoveAt(0) }
-                            try { Add-Content -Path $logFile -Value $line -Encoding utf8 } catch {}
+                            Write-LogFileLine -Text $line
 
                             if ($line -match 'BUILD FAILURE' -or $line -match 'Exception in thread') { $hasFailure = $true }
                             if ($line -match 'at\s+(tktplzstaging\.jlf\.\w+(?:\.\w+)?\(([\w\.\-]+):(\d+)\))') {
@@ -394,8 +449,8 @@ function Invoke-JlfClass {
         })
     }
 
-    # Clean up any orphaned chromedriver between test runs
-    Get-Process chromedriver -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    # Clean up any orphaned chromedriver in this session between test runs
+    Stop-OrphanedChromeDrivers
 }
 
 # Run all JLF and JBM automation test classes
@@ -463,7 +518,11 @@ Write-Log "Execution finished at: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')" "Ye
 Write-Log "=====================================================================================" "Cyan"
 
 # Stop and keep PowerShell open so the user can review all logs and the summary report
-if (-not $env:JENKINS_HOME -and -not $env:BUILD_ID) {
+if ($isJenkins) {
+    if ($failedCount -gt 0) {
+        exit 1
+    }
+} else {
     Write-Host ""
     Write-Host "Execution completed. PowerShell will remain open for you to review the logs." -ForegroundColor Green
     Write-Host "Press [Enter] to exit or close this window..." -ForegroundColor Yellow
