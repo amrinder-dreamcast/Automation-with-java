@@ -4,16 +4,8 @@
 
 $ErrorActionPreference = "Continue"
 
-# Detect CI environment (Jenkins) vs local interactive run (Task Scheduler / manual)
-$isJenkins = [bool]($env:JENKINS_HOME -or $env:BUILD_ID)
-
 # Directory & Log Configuration
-# In Jenkins, stay isolated in the Jenkins workspace so we never collide with the user's desktop folder
-if ($isJenkins -and $PSScriptRoot) {
-    $projectDir = $PSScriptRoot
-} else {
-    $projectDir = "C:\Users\Amrinder Singh\Desktop\EclipseFolder\jlf"
-}
+$projectDir = "C:\Users\Amrinder Singh\Desktop\EclipseFolder\jlf"
 Set-Location -Path $projectDir
 [System.Environment]::CurrentDirectory = $projectDir
 $logFile = Join-Path $projectDir "automation_run.log"
@@ -135,27 +127,23 @@ try {
     }
 } catch {}
 
-# Step 1: Ensure we have the latest updated code from origin/jlf (skip in Jenkins where SCM already checked out)
+# Step 1: Ensure we have the latest updated code from origin/jlf
 Write-Header "STEP 1: UPDATING REPOSITORY (GIT PULL)"
-if ($isJenkins) {
-    Write-Log "Running inside Jenkins - using workspace checkout from SCM (skipping git pull)." "DarkCyan"
-} else {
-    try {
-        $branchRaw = & git rev-parse --abbrev-ref HEAD 2>$null
-        $currentBranch = if ($branchRaw) { $branchRaw.ToString().Trim() } else { "" }
-        Write-Log "Current branch: $currentBranch" "DarkCyan"
-        if ($currentBranch -eq "jlf") {
-            Write-Log "Pulling latest code from git origin/jlf..." "Cyan"
-            $pullOutput = & git pull origin jlf 2>&1
-            foreach ($pLine in $pullOutput) {
-                Write-Log "  $pLine" "DarkGray"
-            }
-        } else {
-            Write-Log "[WARN] Current branch is '$currentBranch' (expected 'jlf'). Skipping auto git-pull to avoid conflict." "Yellow"
+try {
+    $branchRaw = & git rev-parse --abbrev-ref HEAD 2>$null
+    $currentBranch = if ($branchRaw) { $branchRaw.ToString().Trim() } else { "" }
+    Write-Log "Current branch: $currentBranch" "DarkCyan"
+    if ($currentBranch -eq "jlf") {
+        Write-Log "Pulling latest code from git origin/jlf..." "Cyan"
+        $pullOutput = & git pull origin jlf 2>&1
+        foreach ($pLine in $pullOutput) {
+            Write-Log "  $pLine" "DarkGray"
         }
-    } catch {
-        Write-Log "[WARN] Git pull failed: $_" "Yellow"
+    } else {
+        Write-Log "[WARN] Current branch is '$currentBranch' (expected 'jlf'). Skipping auto git-pull to avoid conflict." "Yellow"
     }
+} catch {
+    Write-Log "[WARN] Git pull failed: $_" "Yellow"
 }
 
 # Step 2: Compile test classes
@@ -187,11 +175,9 @@ if ($compileFailed) {
                       -Duration "00:05" `
                       -LogSnippet $compileOutput
     }
-    if (-not $env:JENKINS_HOME -and -not $env:BUILD_ID) {
-        Write-Host ""
-        Write-Host "Press [Enter] to exit or close this window..." -ForegroundColor Yellow
-        try { $null = Read-Host } catch {}
-    }
+    Write-Host ""
+    Write-Host "Press [Enter] to exit or close this window..." -ForegroundColor Yellow
+    try { $null = Read-Host } catch {}
     exit 1
 }
 
@@ -518,17 +504,11 @@ Write-Log "Execution finished at: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')" "Ye
 Write-Log "=====================================================================================" "Cyan"
 
 # Stop and keep PowerShell open so the user can review all logs and the summary report
-if ($isJenkins) {
-    if ($failedCount -gt 0) {
-        exit 1
-    }
-} else {
-    Write-Host ""
-    Write-Host "Execution completed. PowerShell will remain open for you to review the logs." -ForegroundColor Green
-    Write-Host "Press [Enter] to exit or close this window..." -ForegroundColor Yellow
-    try {
-        $null = Read-Host
-    } catch {
-        while ($true) { Start-Sleep -Seconds 3600 }
-    }
+Write-Host ""
+Write-Host "Execution completed. PowerShell will remain open for you to review the logs." -ForegroundColor Green
+Write-Host "Press [Enter] to exit or close this window..." -ForegroundColor Yellow
+try {
+    $null = Read-Host
+} catch {
+    while ($true) { Start-Sleep -Seconds 3600 }
 }
